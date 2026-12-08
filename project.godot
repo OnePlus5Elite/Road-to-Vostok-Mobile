@@ -43,6 +43,7 @@ window/stretch/aspect="expand"
 [editor]
 
 naming/node_name_num_separator=2
+import/use_multiple_threads=false
 
 [editor_overrides]
 
@@ -431,6 +432,8 @@ common/physics_ticks_per_second=120
 
 [rendering]
 
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"
 rendering_device/staging_buffer/max_size_mb=256
 textures/canvas_textures/default_texture_filter=2
 rendering_device/driver.windows="d3d12"
@@ -450,6 +453,7 @@ environment/subsurface_scattering/subsurface_scattering_quality=0
 global_illumination/sdfgi/probe_ray_count=0
 lights_and_shadows/positional_shadow/atlas_quadrant_2_subdiv=2
 lights_and_shadows/positional_shadow/atlas_quadrant_3_subdiv=2
+textures/vram_compression/import_etc2_astc=true
 
 [shader_globals]
 
