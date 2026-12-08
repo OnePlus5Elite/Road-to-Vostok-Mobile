@@ -1,0 +1,199 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+jobs:
+  build-android:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+
+    env:
+      GODOT_VERSION: 4.7.2
+      GODOT_CHANNEL: stable
+      EXPORT_PRESET: Android
+      EXPORT_NAME: Road-to-Vostok
+      JAVA_VERSION: "17"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android packages
+        run: |
+          sdkmanager --install "platform-tools" "platforms;android-34" "build-tools;34.0.0" "cmdline-tools;latest"
+          yes | sdkmanager --licenses || true
+
+      - name: Cache Godot
+        id: cache-godot
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.local/share/godot
+            /usr/local/bin/godot
+            /usr/local/bin/godot_templates.tpz
+          key: godot-${{ env.GODOT_VERSION }}-${{ env.GODOT_CHANNEL }}-linux-android
+
+      - name: Install Godot + export templates
+        if: steps.cache-godot.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          VER="${GODOT_VERSION}"
+          CH="${GODOT_CHANNEL}"
+          BASE="https://github.com/godotengine/godot/releases/download/${VER}-${CH}"
+          cd /tmp
+          curl -L -o godot.zip "${BASE}/Godot_v${VER}-${CH}_linux.x86_64.zip"
+          curl -L -o templates.tpz "${BASE}/Godot_v${VER}-${CH}_export_templates.tpz"
+          unzip -q godot.zip
+          sudo mv "Godot_v${VER}-${CH}_linux.x86_64" /usr/local/bin/godot
+          sudo chmod +x /usr/local/bin/godot
+          mkdir -p ~/.local/share/godot/export_templates/${VER}.${CH}
+          unzip -q templates.tpz -d /tmp/templates
+          cp /tmp/templates/templates/* ~/.local/share/godot/export_templates/${VER}.${CH}/
+          cp templates.tpz /usr/local/bin/godot_templates.tpz
+
+      - name: Restore Godot templates from cache
+        if: steps.cache-godot.outputs.cache-hit == 'true'
+        run: |
+          set -euo pipefail
+          VER="${GODOT_VERSION}"
+          CH="${GODOT_CHANNEL}"
+          mkdir -p ~/.local/share/godot/export_templates/${VER}.${CH}
+          if [ ! -f ~/.local/share/godot/export_templates/${VER}.${CH}/android_release.apk ]; then
+            unzip -q /usr/local/bin/godot_templates.tpz -d /tmp/templates
+            cp /tmp/templates/templates/* ~/.local/share/godot/export_templates/${VER}.${CH}/
+          fi
+
+      - name: Create export_presets.cfg
+        run: |
+          cat > export_presets.cfg <<'PRESET'
+          [preset.0]
+
+          name="Android"
+          platform="Android"
+          runnable=true
+          custom_features=""
+          export_filter="all_resources"
+          include_filter=""
+          exclude_filter=""
+          export_path="build/Road-to-Vostok.apk"
+          script_export_mode=1
+
+          [preset.0.options]
+
+          custom_template/debug=""
+          custom_template/release=""
+          gradle_build/use_gradle_build=false
+          keystore/debug=""
+          keystore/debug_user=""
+          keystore/debug_password=""
+          keystore/release=""
+          keystore/release_user=""
+          keystore/release_password=""
+          version/code=1
+          version/name="0.2.3.1"
+          package/unique_name="com.roadtovostok.game"
+          package/name="Road to Vostok"
+          package/signed=true
+          screen/immersive_mode=true
+          screen/support_small=true
+          screen/support_normal=true
+          screen/support_large=true
+          screen/support_xlarge=true
+          architectures/arm64-v8a=true
+          architectures/armeabi-v7a=true
+          architectures/x86_64=false
+          PRESET
+
+      - name: Prepare debug keystore
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.android
+          keytool -genkeypair -v \
+            -keystore ~/.android/debug.keystore \
+            -storepass android \
+            -alias androiddebug \
+            -keypass android \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US"
+
+      - name: Apply release keystore from GitHub Secrets (optional)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -n "${KEYSTORE_BASE64:-}" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+            python3 - <<'PY'
+          import os
+          p='export_presets.cfg'
+          s=open(p).read()
+          s=s.replace('keystore/release=""', f'keystore/release="{os.environ["RUNNER_TEMP"]}/release.keystore"', 1)
+          s=s.replace('keystore/release_user=""', f'keystore/release_user="{os.environ["KEY_ALIAS"]}"', 1)
+          s=s.replace('keystore/release_password=""', f'keystore/release_password="{os.environ["KEYSTORE_PASSWORD"]}"', 1)
+          open(p,'w').write(s)
+          PY
+            echo "Release keystore configured."
+          else
+            python3 - <<'PY'
+          import os
+          p='export_presets.cfg'
+          s=open(p).read()
+          home=os.environ['HOME']
+          s=s.replace('keystore/release=""', f'keystore/release="{home}/.android/debug.keystore"', 1)
+          s=s.replace('keystore/release_user=""', 'keystore/release_user="androiddebug"', 1)
+          s=s.replace('keystore/release_password=""', 'keystore/release_password="android"', 1)
+          open(p,'w').write(s)
+          PY
+            echo "No release secrets; using debug keystore for release export."
+          fi
+
+      - name: Configure Godot editor settings
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.config/godot
+          CFG=~/.config/godot/editor_settings-4.7.tres
+          cat > "$CFG" <<CFG
+          [gd_resource type="EditorSettings" format=3]
+
+          [resource]
+          export/android/java_sdk_path = "$JAVA_HOME"
+          export/android/android_sdk_path = "$ANDROID_SDK_ROOT"
+          export/android/debug_keystore = "$HOME/.android/debug.keystore"
+          export/android/debug_keystore_user = "androiddebug"
+          export/android/debug_keystore_pass = "android"
+          CFG
+
+      - name: Import project
+        run: |
+          set -euo pipefail
+          godot --headless --path . --import --quit || true
+
+      - name: Export Android APK (release)
+        run: |
+          set -euo pipefail
+          mkdir -p build
+          godot --headless --path . --export-release "${EXPORT_PRESET}" "build/${EXPORT_NAME}.apk"
+          ls -lh "build/${EXPORT_NAME}.apk"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.EXPORT_NAME }}-android
+          path: build/${{ env.EXPORT_NAME }}.apk
+          if-no-files-found: error
